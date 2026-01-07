@@ -2,6 +2,7 @@
 
 using Autocraft;
 using CraftingLists;
+using Dalamud.Bindings.ImGui;
 using Dalamud.Interface;
 using Dalamud.Interface.Colors;
 using Dalamud.Interface.Components;
@@ -17,7 +18,6 @@ using global::Artisan.CraftingLogic.Solvers;
 using global::Artisan.GameInterop;
 using global::Artisan.RawInformation.Character;
 using global::Artisan.UI.Tables;
-using Dalamud.Bindings.ImGui;
 using IPC;
 using Lumina.Excel.Sheets;
 using Newtonsoft.Json;
@@ -39,7 +39,7 @@ internal class ListEditor : Window, IDisposable
 {
     public bool Minimized = false;
 
-    private Task RegenerateTask = null;
+    private Task? RegenerateTask = null;
     private CancellationTokenSource source = new CancellationTokenSource();
     private CancellationToken token;
 
@@ -62,8 +62,6 @@ internal class ListEditor : Window, IDisposable
     internal Dictionary<uint, int> subtableList = new();
 
     private ListFolders ListsUI = new();
-
-    private bool TidyAfter;
 
     private int timesToAdd = 1;
 
@@ -92,6 +90,9 @@ internal class ListEditor : Window, IDisposable
     IngredientHelpers IngredientHelper = new();
 
     private bool hqSim = false;
+
+    private int addMoreCount = 0;
+    private bool loading;
 
     public ListEditor(int listId)
         : base($"List Editor###{listId}")
@@ -130,7 +131,7 @@ internal class ListEditor : Window, IDisposable
     {
         token = source.Token;
         Table = null;
-        P.UniversalsisClient.PlayerWorld = Svc.ClientState.LocalPlayer?.CurrentWorld.RowId;
+        P.UniversalsisClient.PlayerWorld = Svc.Objects.LocalPlayer?.CurrentWorld.RowId;
         if (RegenerateTask == null || RegenerateTask.IsCompleted)
         {
             Svc.Log.Debug($"Starting regeneration");
@@ -190,94 +191,98 @@ internal class ListEditor : Window, IDisposable
 
     public async override void Draw()
     {
-        var btn = ImGuiHelpers.GetButtonSize("Begin Crafting List");
-
-        if (Endurance.Enable || CraftingListUI.Processing)
-            ImGui.BeginDisabled();
-
-        if (ImGui.Button("Begin Crafting List"))
+        try
         {
-            CraftingListUI.selectedList = this.SelectedList;
-            CraftingListUI.StartList();
-            this.IsOpen = false;
-        }
-
-        if (Endurance.Enable || CraftingListUI.Processing)
-            ImGui.EndDisabled();
-
-        ImGui.SameLine();
-        var export = ImGuiHelpers.GetButtonSize("Export List");
-
-        if (ImGui.Button("Export List"))
-        {
-            ImGui.SetClipboardText(JsonConvert.SerializeObject(P.Config.NewCraftingLists.Where(x => x.ID == SelectedList.ID).First()));
-            Notify.Success("List exported to clipboard.");
-        }
-
-        var restock = ImGuiHelpers.GetButtonSize("Restock From Retainers");
-        if (RetainerInfo.ATools)
-        {
-            ImGui.SameLine();
+            var btn = ImGuiHelpers.GetButtonSize("Begin Crafting List");
 
             if (Endurance.Enable || CraftingListUI.Processing)
                 ImGui.BeginDisabled();
 
-            if (ImGui.Button($"Restock From Retainers"))
+            if (ImGui.Button("Begin Crafting List"))
             {
-                Task.Run(() => RetainerInfo.RestockFromRetainers(SelectedList));
+                CraftingListUI.selectedList = this.SelectedList;
+                CraftingListUI.StartList();
+                this.IsOpen = false;
             }
 
             if (Endurance.Enable || CraftingListUI.Processing)
                 ImGui.EndDisabled();
-        }
-        else
-        {
+
             ImGui.SameLine();
+            var export = ImGuiHelpers.GetButtonSize("Export List");
 
-            if (!RetainerInfo.AToolsInstalled)
-                ImGuiEx.Text(ImGuiColors.DalamudYellow, $"Please install Allagan Tools for retainer features.");
-
-            if (RetainerInfo.AToolsInstalled && !RetainerInfo.AToolsEnabled)
-                ImGuiEx.Text(ImGuiColors.DalamudYellow, $"Please enable Allagan Tools for retainer features.");
-
-            if (RetainerInfo.AToolsEnabled)
-                ImGuiEx.Text(ImGuiColors.DalamudYellow, $"You have turned off Allagan Tools integration.");
-        }
-
-        if (ImGui.BeginTabBar("CraftingListEditor", ImGuiTabBarFlags.None))
-        {
-            if (ImGui.BeginTabItem("Recipes"))
+            if (ImGui.Button("Export List"))
             {
-                DrawRecipes();
-                ImGui.EndTabItem();
+                ImGui.SetClipboardText(JsonConvert.SerializeObject(P.Config.NewCraftingLists.Where(x => x.ID == SelectedList.ID).First()));
+                Notify.Success("List exported to clipboard.");
             }
 
-            if (ImGui.BeginTabItem("Ingredients"))
+            var restock = ImGuiHelpers.GetButtonSize("Restock From Retainers");
+            if (RetainerInfo.ATools)
             {
-                if (NeedsToRefreshTable)
+                ImGui.SameLine();
+
+                if (Endurance.Enable || CraftingListUI.Processing)
+                    ImGui.BeginDisabled();
+
+                if (ImGui.Button($"Restock From Retainers"))
                 {
-                    RefreshTable(null, true);
-                    NeedsToRefreshTable = false;
+                    Task.Run(() => RetainerInfo.RestockFromRetainers(SelectedList));
                 }
 
-                DrawIngredients();
-                ImGui.EndTabItem();
+                if (Endurance.Enable || CraftingListUI.Processing)
+                    ImGui.EndDisabled();
             }
-
-            if (ImGui.BeginTabItem("List Settings"))
+            else
             {
-                DrawListSettings();
-                ImGui.EndTabItem();
+                ImGui.SameLine();
+
+                if (!RetainerInfo.AToolsInstalled)
+                    ImGuiEx.Text(ImGuiColors.DalamudYellow, $"Please install Allagan Tools for retainer features.");
+
+                if (RetainerInfo.AToolsInstalled && !RetainerInfo.AToolsEnabled)
+                    ImGuiEx.Text(ImGuiColors.DalamudYellow, $"Please enable Allagan Tools for retainer features.");
+
+                if (RetainerInfo.AToolsEnabled)
+                    ImGuiEx.Text(ImGuiColors.DalamudYellow, $"You have turned off Allagan Tools integration.");
             }
 
-            if (ImGui.BeginTabItem("Copy From Other List"))
+            if (ImGui.BeginTabBar("CraftingListEditor", ImGuiTabBarFlags.None))
             {
-                DrawCopyFromList();
-                ImGui.EndTabItem();
-            }
+                if (ImGui.BeginTabItem("Recipes"))
+                {
+                    DrawRecipes();
+                    ImGui.EndTabItem();
+                }
 
-            ImGui.EndTabBar();
+                if (ImGui.BeginTabItem("Ingredients"))
+                {
+                    if (NeedsToRefreshTable)
+                    {
+                        RefreshTable(null, true);
+                        NeedsToRefreshTable = false;
+                    }
+
+                    DrawIngredients();
+                    ImGui.EndTabItem();
+                }
+
+                if (ImGui.BeginTabItem("List Settings"))
+                {
+                    DrawListSettings();
+                    ImGui.EndTabItem();
+                }
+
+                if (ImGui.BeginTabItem("Copy From Other List"))
+                {
+                    DrawCopyFromList();
+                    ImGui.EndTabItem();
+                }
+
+                ImGui.EndTabBar();
+            }
         }
+        catch { }
     }
 
 
@@ -498,7 +503,7 @@ internal class ListEditor : Window, IDisposable
                     SelectedList.Recipes.Add(new ListItem() { ID = SelectedRecipe.Value.RowId, Quantity = checked(timesToAdd) });
                 }
 
-                if (TidyAfter)
+                if (SelectedList.TidyAfter)
                     CraftingListHelpers.TidyUpList(SelectedList);
 
                 if (SelectedList.Recipes.First(x => x.ID == SelectedRecipe.Value.RowId).ListItemOptions is null)
@@ -537,7 +542,7 @@ internal class ListEditor : Window, IDisposable
                     SelectedList.Recipes.Add(new ListItem() { ID = SelectedRecipe.Value.RowId, Quantity = timesToAdd });
                 }
 
-                if (TidyAfter)
+                if (SelectedList.TidyAfter)
                     CraftingListHelpers.TidyUpList(SelectedList);
 
                 if (SelectedList.Recipes.First(x => x.ID == SelectedRecipe.Value.RowId).ListItemOptions is null)
@@ -559,44 +564,18 @@ internal class ListEditor : Window, IDisposable
             if (timesToAdd < 1)
                 ImGui.EndDisabled();
 
-            ImGui.Checkbox("Remove all unnecessary subcrafts after adding", ref TidyAfter);
-        }
 
+        }
+        if (ImGui.Checkbox("Adjust all sub-crafts after changing quantities", ref SelectedList.TidyAfter))
+            P.Config.Save();
+
+        ImGuiComponents.HelpMarker("This has been reworked! Having this enabled will adjust all quantities in your list rather than just removing unrequired crafts. It will now also add more crafts where required. It will also sort the list afterwards to make sure it's crafting in the right order in case you have removed items.\n\n" +
+            "Quick disclaimer: This will treat whatever item you have selected as a \"Final Craft\" and only adjust sub-crafts required for that item, and not anything this item may be used for e.g changing lumber won't update crafts that use that lumber.");
         ImGui.Separator();
 
         if (ImGui.Button($"Sort Recipes"))
         {
-            List<ListItem> newList = new();
-            List<ListOrderCheck> order = new();
-            foreach (var item in SelectedList.Recipes.Distinct())
-            {
-                var orderCheck = new ListOrderCheck();
-                var r = LuminaSheets.RecipeSheet[item.ID];
-                orderCheck.RecID = r.RowId;
-                int maxDepth = 0;
-                foreach (var ing in r.Ingredients().Where(x => x.Amount > 0).Select(x => x.Item.RowId))
-                {
-                    CheckIngredientRecipe(ing, orderCheck);
-                    if (orderCheck.RecipeDepth > maxDepth)
-                    {
-                        maxDepth = orderCheck.RecipeDepth;
-                    }
-                    orderCheck.RecipeDepth = 0;
-                }
-                orderCheck.RecipeDepth = maxDepth;
-                orderCheck.ListQuantity = item.Quantity;
-                orderCheck.ops = item.ListItemOptions ?? new ListItemOptions();
-                order.Add(orderCheck);
-            }
-
-            foreach (var ord in order.OrderBy(x => x.RecipeDepth).ThenBy(x => x.RecipeDiff).ThenBy(x => x.CraftType))
-            {
-                newList.Add(new ListItem() { ID = ord.RecID, Quantity = ord.ListQuantity, ListItemOptions = ord.ops });
-            }
-
-            SelectedList.Recipes = newList;
-            RecipeSelector.Items = SelectedList.Recipes.Distinct().ToList();
-            P.Config.Save();
+            SortList();
         }
 
         if (ImGui.IsItemHovered())
@@ -614,6 +593,48 @@ internal class ListEditor : Window, IDisposable
         string duration = listTime == TimeSpan.Zero ? "Unknown" : string.Format("{0:D2}d {1:D2}h {2:D2}m {3:D2}s", listTime.Days, listTime.Hours, listTime.Minutes, listTime.Seconds);
         ImGui.SameLine();
         ImGui.Text($"Approximate List Time: {duration}");
+
+        if (loading)
+        {
+            ImGui.SameLine();
+            ImGuiEx.LineCentered(() => ImGuiEx.TextUnderlined(GradientColor.Get(ImGuiColors.DalamudWhite, ImGuiColors.DalamudYellow, 200), "REFRESHING LIST QUANTITIES"));
+        }
+
+    }
+
+    private void SortList()
+    {
+        List<ListItem> newList = new();
+        List<ListOrderCheck> order = new();
+        foreach (var item in SelectedList.Recipes.Distinct())
+        {
+            var orderCheck = new ListOrderCheck();
+            var r = LuminaSheets.RecipeSheet[item.ID];
+            orderCheck.RecID = r.RowId;
+            int maxDepth = 0;
+            foreach (var ing in r.Ingredients().Where(x => x.Amount > 0).Select(x => x.Item.RowId))
+            {
+                CheckIngredientRecipe(ing, orderCheck);
+                if (orderCheck.RecipeDepth > maxDepth)
+                {
+                    maxDepth = orderCheck.RecipeDepth;
+                }
+                orderCheck.RecipeDepth = 0;
+            }
+            orderCheck.RecipeDepth = maxDepth;
+            orderCheck.ListQuantity = item.Quantity;
+            orderCheck.ops = item.ListItemOptions ?? new ListItemOptions();
+            order.Add(orderCheck);
+        }
+
+        foreach (var ord in order.OrderBy(x => x.RecipeDepth).ThenBy(x => x.RecipeDiff).ThenBy(x => x.CraftType))
+        {
+            newList.Add(new ListItem() { ID = ord.RecID, Quantity = ord.ListQuantity, ListItemOptions = ord.ops });
+        }
+
+        SelectedList.Recipes = newList;
+        RecipeSelector.Items = SelectedList.Recipes.Distinct().ToList();
+        P.Config.Save();
     }
 
     TimeSpan listTime;
@@ -1098,16 +1119,36 @@ internal class ListEditor : Window, IDisposable
         var recipe = LuminaSheets.RecipeSheet[RecipeSelector.Current.ID];
         var count = RecipeSelector.Items[RecipeSelector.CurrentIdx].Quantity;
 
+        ImGuiEx.LineCentered(() => ImGuiEx.TextUnderlined($"{recipe.ItemResult.Value.Name}"));
+
         ImGui.TextWrapped("Adjust Quantity");
         ImGuiEx.SetNextItemFullWidth(-30);
-        if (ImGui.InputInt("###AdjustQuantity", ref count))
+        ImGui.InputInt("###AdjustQuantity", ref count);
+        if (ImGui.IsItemDeactivatedAfterEdit())
         {
             if (count >= 0)
             {
-                SelectedList.Recipes.First(x => x.ID == selectedListItem).Quantity = count;
-                P.Config.Save();
-            }
+                Task.Run(() =>
+                {
+                    loading = true;
+                    SelectedList.Recipes.First(x => x.ID == selectedListItem).Quantity = count;
 
+                    if (SelectedList.TidyAfter)
+                    {
+                        CraftingListUI.AddAllSubcrafts(recipe, SelectedList, 1, count);
+                        RecipeSelector.Items = SelectedList.Recipes.Distinct().ToList();
+
+                        CraftingListHelpers.TidyUpList(SelectedList);
+
+                        SortList();
+                        var newIdx = RecipeSelector.Items.IndexOf(x => x.ID == selectedListItem);
+                        RecipeSelector.SetCurrent(newIdx);
+                    }
+
+                    P.Config.Save();
+                    loading = false;
+                });
+            }
             NeedsToRefreshTable = true;
         }
 
@@ -1222,6 +1263,7 @@ internal class ListEditor : Window, IDisposable
         {
             if (config.DrawPotion(true))
             {
+                Svc.Log.Debug($"Updated pot for {selectedListItem}");
                 P.Config.RecipeConfigs[selectedListItem] = config;
                 P.Config.Save();
             }
@@ -1286,12 +1328,29 @@ internal class ListEditor : Window, IDisposable
         var stats = CharacterStats.GetBaseStatsForClassHeuristic((Job)((uint)Job.CRP + recipe.CraftType.RowId));
         stats.AddConsumables(new(config.RequiredFood, config.RequiredFoodHQ), new(config.RequiredPotion, config.RequiredPotionHQ), CharacterInfo.FCCraftsmanshipbuff);
         var craft = Crafting.BuildCraftStateForRecipe(stats, (Job)((uint)Job.CRP + recipe.CraftType.RowId), recipe);
-        if (config.DrawSolver(craft))
+        craft.InitialQuality = Simulator.GetStartingQuality(recipe, hqSim, craft.StatLevel);
+        if (config.DrawSolver(craft, true, false))
         {
             P.Config.RecipeConfigs[selectedListItem] = config;
             P.Config.Save();
         }
-        
+
+        ImGui.SameLine();
+
+        if (ImGui.Button($"Apply to all###SolverOnAll"))
+        {
+            foreach (var r in SelectedList.Recipes.Distinct())
+            {
+                var o = P.Config.RecipeConfigs.GetValueOrDefault(r.ID) ?? new();
+                o.SolverType = config.SolverType;
+                o.SolverFlavour = config.SolverFlavour;
+                P.Config.RecipeConfigs[r.ID] = o;
+            }
+            P.Config.Save();
+        }
+
+        RaphaelCache.DrawRaphaelDropdown(craft, false);
+
         ImGuiEx.TextV("Requirements:");
         ImGui.SameLine();
         using var style = ImRaii.PushStyle(ImGuiStyleVar.ItemSpacing, new Vector2(0, ImGui.GetStyle().ItemSpacing.Y));
