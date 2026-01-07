@@ -28,6 +28,7 @@ using System;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using static ECommons.GenericHelpers;
+using RepairManager = Artisan.Autocraft.RepairManager;
 
 namespace Artisan.UI
 {
@@ -179,7 +180,7 @@ namespace Artisan.UI
                         ImGui.TableNextColumn();
                         ImGui.Text($"{v.requiredSquadronManual}");
                         ImGui.TableNextColumn();
-                        ImGui.Text($"{v.SolverType}");
+                        ImGui.Text($"{v.CurrentSolverType.Split('.').Last()}");
                         ImGui.TableNextColumn();
                         ImGui.Text($"{v.SolverFlavour}");
                     }
@@ -298,6 +299,15 @@ namespace Artisan.UI
                         IPC.IPC.CraftX(Endurance.RecipeID, 1);
                     }
                     ImGui.Text($"IPC Override: {Endurance.IPCOverride}");
+
+                    if (ImGui.Button("Change Current Craft To Progress Only (Temp)"))
+                    {
+                        IPC.IPC.ChangeSolver(Endurance.RecipeID, "Progress Only Solver", true);
+                    }
+                    if (ImGui.Button("Change Current Craft To Progress Only (Permanent)"))
+                    {
+                        IPC.IPC.ChangeSolver(Endurance.RecipeID, "Progress Only Solver", false);
+                    }
                 }
 
                 if (ImGui.CollapsingHeader("Collectables"))
@@ -393,6 +403,10 @@ namespace Artisan.UI
                 if (ImGui.Button($"Extract First Materia"))
                 {
                     Spiritbond.ExtractFirstMateria();
+                }
+                if (ImGui.Button("Debug Equip Item"))
+                {
+                    PreCrafting.TaskEquipItem(49374);
                 }
 
                 if (ImGui.Button($"Pandora IPC"))

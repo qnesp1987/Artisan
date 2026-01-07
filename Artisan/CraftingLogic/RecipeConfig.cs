@@ -4,27 +4,32 @@ using Artisan.GameInterop;
 using Artisan.RawInformation;
 using Artisan.RawInformation.Character;
 using Artisan.UI;
+using Dalamud.Bindings.ImGui;
 using Dalamud.Interface.Colors;
-using Dalamud.Interface.Utility.Raii;
-using ECommons;
+using Dalamud.Interface.Style;
 using ECommons.DalamudServices;
 using ECommons.ExcelServices;
 using ECommons.ImGuiMethods;
 using FFXIVClientStructs.FFXIV.Client.UI.Misc;
-using Dalamud.Bindings.ImGui;
 using Lumina.Excel.Sheets;
 using System;
-using System.Collections.Generic;
 using System.Linq;
-using System.Numerics;
 
 namespace Artisan.CraftingLogic;
 
+[Serializable]
 public class RecipeConfig
 {
     public const uint Default = 0;
     public const uint Disabled = 1;
 
+    [NonSerialized]
+    public string TempSolverType = "";
+    [NonSerialized]
+    public int TempSolverFlavour = -1;
+
+    public string CurrentSolverType => TempSolverType != "" ? TempSolverType : SolverType;
+    public int CurrentSolverFlavour => TempSolverFlavour != -1 ? TempSolverFlavour : SolverFlavour;
 
     public string SolverType = ""; // TODO: ideally it should be a Type?, but that causes problems for serialization
     public int SolverFlavour;
@@ -65,13 +70,14 @@ public class RecipeConfig
         var stats = CharacterStats.GetBaseStatsForClassHeuristic((Job)((uint)Job.CRP + recipe.CraftType.RowId));
         stats.AddConsumables(new(config.RequiredFood, config.RequiredFoodHQ), new(config.RequiredPotion, config.RequiredPotionHQ), CharacterInfo.FCCraftsmanshipbuff);
         var craft = Crafting.BuildCraftStateForRecipe(stats, (Job)((uint)Job.CRP + recipe.CraftType.RowId), recipe);
-        craft.InitialQuality = Simulator.GetStartingQuality(recipe, false, craft.StatLevel);
+        if (craft.InitialQuality == 0)
+            craft.InitialQuality = Simulator.GetStartingQuality(recipe, false, craft.StatLevel);
         bool changed = false;
         changed |= DrawFood();
         changed |= DrawPotion();
         changed |= DrawManual();
         changed |= DrawSquadronManual();
-        changed |= DrawSolver(craft);
+        changed |= DrawSolver(craft, liveStats: Player.ClassJob.RowId == craft.Recipe.CraftType.RowId + 8);
         DrawSimulator(craft);
         return changed;
     }
@@ -241,10 +247,15 @@ public class RecipeConfig
     public bool DrawSolver(CraftState craft, bool hasButton = false, bool liveStats = true)
     {
         bool changed = false;
+        var solver = CraftingProcessor.GetSolverForRecipe(this, craft);
+        if (string.IsNullOrEmpty(solver.Name))
+        {
+            ImGuiEx.Text(ImGuiColors.DalamudRed, "Unable to select default solver. Please select from dropdown.");
+        }
         ImGuiEx.TextV($"Solver:");
         ImGui.SameLine(130f.Scale());
         if (hasButton) ImGuiEx.SetNextItemFullWidth(-120);
-        var solver = CraftingProcessor.GetSolverForRecipe(this, craft);
+
         if (ImGui.BeginCombo("##solver", solver.Name))
         {
             foreach (var opt in CraftingProcessor.GetAvailableSolversForRecipe(craft, true))
@@ -269,7 +280,17 @@ public class RecipeConfig
             ImGui.EndCombo();
         }
 
-        changed |= RaphaelCache.DrawRaphaelDropdown(craft, liveStats);
+        if (!Crafting.EnoughDelinsForCraft(this, craft, out var req))
+        {
+            ImGuiEx.TextCentered(ImGuiColors.DalamudRed, $"You do not have enough {Svc.Data.GetExcelSheet<Item>().GetRow(28724).Name} for this solver ({req} required).");
+            if (this.CurrentSolverType.Contains("Raphael"))
+            {
+                ImGuiEx.TextCentered(ImGuiColors.DalamudYellow, $"An alternative solution will be used/generated when you start crafting.");
+            }
+        }
+
+        if (!hasButton)
+            RaphaelCache.DrawRaphaelDropdown(craft, liveStats);
 
         return changed;
     }
@@ -288,7 +309,10 @@ public class RecipeConfig
                 if (craft.MissionHasMaterialMiracle && solver.Name == "Standard Recipe Solver" && P.Config.UseMaterialMiracle)
                     ImGuiEx.TextWrapped($"This would use Material Miracle, which is not compatible with the simulator.");
                 else
-                    ImGuiEx.TextWrapped(hintColor, solverHint);
+                    if (solver.Name == "Raphael Recipe Solver" && !RaphaelCache.HasSolution(craft, out _))
+                        ImGuiEx.TextWrapped($"Unable to generate a simulator without a Raphael solution generated.");
+                    else
+                        ImGuiEx.TextWrapped(hintColor, solverHint);
             }
             else
                 ImGuiEx.TextWrapped($"Please run this recipe in the simulator for results.");

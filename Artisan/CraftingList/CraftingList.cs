@@ -70,6 +70,8 @@ namespace Artisan.CraftingLists
         public int RepairPercent = 50;
 
         public bool AddAsQuickSynth;
+
+        public bool TidyAfter = true;
     }
 
     public class ListItem
@@ -105,10 +107,10 @@ namespace Artisan.CraftingLists
         public static void SetID(this NewCraftingList list)
         {
             var rng = new Random();
-            var proposedRNG = rng.Next(1, 50000);
+            var proposedRNG = rng.Next(100, 50000);
             while (P.Config.NewCraftingLists.Where(x => x.ID == proposedRNG).Any())
             {
-                proposedRNG = rng.Next(1, 50000);
+                proposedRNG = rng.Next(100, 50000);
             }
 
             list.ID = proposedRNG;
@@ -143,6 +145,7 @@ namespace Artisan.CraftingLists
             list.Repair = P.Config.DefaultListRepair;
             list.RepairPercent = P.Config.DefaultListRepairPercent;
             list.AddAsQuickSynth = P.Config.DefaultListQuickSynth;
+            list.TidyAfter = P.Config.DefaultAdjustQuantities;
 
             if (list.AddAsQuickSynth)
             {
@@ -316,7 +319,7 @@ namespace Artisan.CraftingLists
                 return;
             }
 
-            if (Svc.ClientState.LocalPlayer.ClassJob.RowId != recipe.CraftType.Value.RowId + 8)
+            if (Svc.Objects.LocalPlayer.ClassJob.RowId != recipe.CraftType.Value.RowId + 8)
             {
                 PreCrafting.equipGearsetLoops = 0;
                 PreCrafting.Tasks.Add((() => PreCrafting.TaskExitCraft(), TimeSpan.FromMilliseconds(200)));
@@ -333,7 +336,7 @@ namespace Artisan.CraftingLists
                 return;
             }
 
-            if (Svc.ClientState.LocalPlayer.Level < recipe.RecipeLevelTable.Value.ClassJobLevel - 5 && Svc.ClientState.LocalPlayer.ClassJob.RowId == recipe.CraftType.Value.RowId + 8 && !isCrafting && !preparing)
+            if (Svc.Objects.LocalPlayer.Level < recipe.RecipeLevelTable.Value.ClassJobLevel - 5 && Svc.Objects.LocalPlayer.ClassJob.RowId == recipe.CraftType.Value.RowId + 8 && !isCrafting && !preparing)
             {
                 DuoLog.Error("Insufficient level to craft this item. Moving on.");
                 var currentRecipe = selectedList.ExpandedList[CurrentIndex];

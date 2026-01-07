@@ -1,4 +1,5 @@
-﻿using Artisan.GameInterop;
+﻿using Artisan.Autocraft;
+using Artisan.GameInterop;
 using Artisan.RawInformation;
 using Artisan.UI;
 using Dalamud.Bindings.ImGui;
@@ -36,8 +37,8 @@ namespace Artisan.CraftingLogic.Solvers
 
         public IEnumerable<ISolverDefinition.Desc> Flavours(CraftState craft)
         {
-            if (RaphaelCache.HasSolution(craft, out var solution))
-                yield return new(this, 3, 0, $"Raphael Recipe Solver");
+            //if (RaphaelCache.HasSolution(craft, out var solution))
+            yield return new(this, 3, 0, $"Raphael Recipe Solver");
         }
     }
 
@@ -53,12 +54,12 @@ namespace Artisan.CraftingLogic.Solvers
 
             if (CLIExists() && !Tasks.ContainsKey(key))
             {
-                P.Config.RaphaelSolverCacheV3.TryRemove(key, out _);
+                P.Config.RaphaelSolverCacheV4.TryRemove(key, out _);
 
                 Svc.Log.Information("Spawning Raphael process");
 
                 var manipulation = craft.UnlockedManipulation ? "--manipulation" : "";
-                var itemText = $"--recipe-id {craft.RecipeId}";
+                var itemText = $"--custom-recipe {craft.LevelTable.RowId} {craft.CraftProgress} {(craft.CraftCollectible ? craft.CraftQualityMin3 : craft.CraftQualityMax)} {craft.CraftDurability} {(craft.CraftExpert ? "1" : "0")}";
                 var extraArgsBuilder = new StringBuilder();
 
                 extraArgsBuilder.Append($"--initial {craft.InitialQuality} "); // must always have a space after
@@ -93,7 +94,7 @@ namespace Artisan.CraftingLogic.Solvers
                 {
                     StartInfo = new ProcessStartInfo
                     {
-                        FileName = Path.Join(Path.GetDirectoryName(Svc.PluginInterface.AssemblyLocation.FullName), "raphael-cli.bin"),
+                        FileName = Path.Join(Path.GetDirectoryName(Svc.PluginInterface.AssemblyLocation.FullName), "raphael-cli.exe"),
                         Arguments = $"solve {itemText} {manipulation} --level {craft.StatLevel} --stats {craft.StatCraftsmanship} {craft.StatControl} {craft.StatCP} {extraArgsBuilder} --output-variables action_ids", // Command to execute
                         RedirectStandardOutput = true,
                         RedirectStandardError = true,
@@ -105,7 +106,19 @@ namespace Artisan.CraftingLogic.Solvers
                 Svc.Log.Information(process.StartInfo.Arguments);
 
                 var cts = new CancellationTokenSource();
-                cts.Token.Register(() => { process.Kill(); Tasks.Remove(key, out var _); });
+                cts.Token.Register(() =>
+                {
+                    try
+                    {
+                        process?.Kill();
+                    }
+                    catch (Exception ex)
+                    {
+                        ex.Log("Couldn't remove process, likely already completed.");
+                    }
+                    Tasks.TryRemove(key, out var _);
+                }
+                );
                 cts.CancelAfter(TimeSpan.FromMinutes(P.Config.RaphaelSolverConfig.TimeOutMins));
 
                 var task = Task.Run(() =>
@@ -119,13 +132,16 @@ namespace Artisan.CraftingLogic.Solvers
                         cts.Cancel();
                         return;
                     }
+                    cts.Token.ThrowIfCancellationRequested();
+
+                    Svc.Log.Information("Raphael process completed, output generated");
                     var rng = new Random();
                     var ID = rng.Next(50001, 10000000);
-                    while (P.Config.RaphaelSolverCacheV3.Any(kv => kv.Value.ID == ID))
+                    while (P.Config.RaphaelSolverCacheV4.Any(kv => kv.Value.ID == ID))
                         ID = rng.Next(50001, 10000000);
 
                     var cleansedOutput = output.Replace("[", "").Replace("]", "").Replace("\"", "").Split(", ").Select(x => int.TryParse(x, out int n) ? n : 0);
-                    P.Config.RaphaelSolverCacheV3[key] = new MacroSolverSettings.Macro()
+                    P.Config.RaphaelSolverCacheV4[key] = new MacroSolverSettings.Macro()
                     {
                         ID = ID,
                         Name = key,
@@ -141,8 +157,8 @@ namespace Artisan.CraftingLogic.Solvers
                         }
                     };
 
-                    cts.Token.ThrowIfCancellationRequested();
-                    if (P.Config.RaphaelSolverCacheV3[key] == null || P.Config.RaphaelSolverCacheV3[key].Steps.Count == 0)
+                    Svc.Log.Information("Raphael macro generated and stored in cache.");
+                    if (P.Config.RaphaelSolverCacheV4[key] == null || P.Config.RaphaelSolverCacheV4[key].Steps.Count == 0)
                     {
                         Svc.Log.Error($"Raphael failed to generate a valid macro. This could be one of the following reasons:" +
                             $"\n- If you are not running Windows, Raphael may not be compatible with your OS." +
@@ -167,27 +183,29 @@ namespace Artisan.CraftingLogic.Solvers
 
                     if (P.Config.RaphaelSolverConfig.AutoSwitch)
                     {
+                        Svc.Log.Information("Auto-switch is enabled, switching solver for recipe if applicable.");
                         if (!P.Config.RaphaelSolverConfig.AutoSwitchOnAll)
                         {
-                            Svc.Log.Debug("Switching to Raphael solver");
+                            Svc.Log.Debug("Switching to Raphael solver - Single");
                             var nopt = CraftingProcessor.GetAvailableSolversForRecipe(craft, true).FirstOrNull(x => x.Name == $"Raphael Recipe Solver");
                             if (nopt is { } opt)
                             {
                                 if (autoSwitchOk(craft.Recipe.RowId))
                                 {
+                                    Svc.Log.Information("AutoSwitchOk, setting");
                                     var config = P.Config.RecipeConfigs.GetValueOrDefault(craft.Recipe.RowId) ?? new();
                                     config.SolverType = opt.Def.GetType().FullName!;
                                     config.SolverFlavour = opt.Flavour;
                                     P.Config.RecipeConfigs[craft.Recipe.RowId] = config;
                                 }
                                 else
-                                    Svc.Log.Debug("Never mind, recipe already has a macro assigned");
+                                    Svc.Log.Information("Never mind, recipe already has a macro assigned");
                             }
                         }
                         else
                         {
-                            var crafts = AllValidCrafts(key, craft.Recipe.CraftType.RowId).ToList();
-                            Svc.Log.Debug($"Applying solver to {crafts.Count} recipes.");
+                            var crafts = AllValidCrafts(key).ToList();
+                            Svc.Log.Information($"Applying solver to {crafts.Count} recipes.");
                             var nopt = CraftingProcessor.GetAvailableSolversForRecipe(craft, true).FirstOrNull(x => x.Name == $"Raphael Recipe Solver");
                             if (nopt is { } opt)
                             {
@@ -198,17 +216,23 @@ namespace Artisan.CraftingLogic.Solvers
                                 {
                                     if (autoSwitchOk(c.Recipe.RowId))
                                     {
-                                        Svc.Log.Debug($"Switching {c.Recipe.RowId} ({c.Recipe.ItemResult.Value.Name}) to Raphael solver");
-                                        P.Config.RecipeConfigs[c.Recipe.RowId] = config;
+                                        Svc.Log.Information($"Switching {c.Recipe.RowId} ({c.Recipe.ItemResult.Value.Name}) to Raphael solver");
+                                        var switchConfig = P.Config.RecipeConfigs.GetValueOrDefault(c.Recipe.RowId) ?? new();
+                                        switchConfig.SolverType = opt.Def.GetType().FullName!;
+                                        switchConfig.SolverFlavour = opt.Flavour;
+                                        P.Config.RecipeConfigs[c.Recipe.RowId] = switchConfig;
                                     }
                                     else
-                                        Svc.Log.Debug($"Skipping {c.Recipe.RowId} ({c.Recipe.ItemResult.Value.Name}) because it already has a macro assigned");
+                                        Svc.Log.Information($"Skipping {c.Recipe.RowId} ({c.Recipe.ItemResult.Value.Name}) because it already has a macro assigned");
                                 }
                             }
                         }
                     }
+                    Svc.Log.Information("Saving config changes after Raphael generation.");
                     P.Config.Save();
-                    Tasks.Remove(key, out var _);
+
+                    Svc.Log.Information("Tidying up task.");
+                    Tasks.TryRemove(key, out var _);
                 }, cts.Token);
 
                 Tasks.TryAdd(key, new(cts, task));
@@ -217,13 +241,28 @@ namespace Artisan.CraftingLogic.Solvers
 
         public static string GetKey(CraftState craft)
         {
-            return $"{craft.CraftLevel}/{craft.CraftProgress}/{craft.CraftQualityMax}/{craft.CraftDurability}-{craft.StatCraftsmanship}/{craft.StatControl}/{craft.StatCP}-{(craft.CraftExpert ? "Expert" : "Standard")}/{craft.InitialQuality}";
+            return $"{craft.CraftLevel}/{craft.CraftProgress}/{craft.CraftQualityMax}/{craft.CraftDurability}-{craft.StatCraftsmanship}/{craft.StatControl}/{craft.StatCP}-{(craft.CraftExpert ? "Ex" : "St")}/{craft.InitialQuality}/{(craft.Specialist ? "Sp" : "Re")}";
         }
 
-        public static IEnumerable<CraftState> AllValidCrafts(string key, uint craftType)
+        public static RaphaelSolutionConfig GetConfigFromTempOrDefault(CraftState craft)
+        {
+            var key = GetKey(craft);
+            var config = new RaphaelSolutionConfig();
+
+            var hasTempConfig = TempConfigs.TryGetValue(key, out var tempconfig);
+            var hasDelins = Crafting.DelineationCount() > 0;
+            config.EnsureReliability = hasTempConfig ? tempconfig.EnsureReliability : P.Config.RaphaelSolverConfig.AllowEnsureReliability;
+            config.BackloadProgress = hasTempConfig ? tempconfig.BackloadProgress : P.Config.RaphaelSolverConfig.AllowBackloadProgress;
+            config.HeartAndSoul = hasTempConfig ? tempconfig.HeartAndSoul : P.Config.RaphaelSolverConfig.ShowSpecialistSettings && craft.Specialist && hasDelins;
+            config.QuickInno = hasTempConfig ? tempconfig.QuickInno : P.Config.RaphaelSolverConfig.ShowSpecialistSettings && craft.Specialist && hasDelins;
+
+            return config;
+        }
+
+        public static IEnumerable<CraftState> AllValidCrafts(string key)
         {
             var stats = KeyParts(key);
-            var recipes = LuminaSheets.RecipeSheet.Values.Where(x => x.CraftType.RowId == craftType && x.RecipeLevelTable.Value.ClassJobLevel == stats.Level);
+            var recipes = LuminaSheets.RecipeSheet.Values.Where(x => x.RecipeLevelTable.Value.ClassJobLevel == stats.Level);
             foreach (var recipe in recipes)
             {
                 var state = Crafting.BuildCraftStateForRecipe(default, (Job)((uint)Job.CRP + recipe.CraftType.RowId), recipe);
@@ -234,7 +273,7 @@ namespace Artisan.CraftingLogic.Solvers
             }
         }
 
-        public static (int Level, int Prog, int Qual, int Dur, int Initial, int Crafts, int Control, int CP) KeyParts(string key)
+        public static (int Level, int Prog, int Qual, int Dur, int Initial, int Crafts, int Control, int CP, bool SP) KeyParts(string key)
         {
             var parts = key.Split('/');
 
@@ -246,32 +285,44 @@ namespace Artisan.CraftingLogic.Solvers
             int.TryParse(parts[4], out var ctrl);
             int.TryParse(parts[5].Split('-')[0], out var cp);
             int.TryParse(parts[6], out var initial);
+            var sp = parts[7] == "Sp";
 
-            return (lvl, prog, qual, dur, initial, crafts, ctrl, cp);
+            return (lvl, prog, qual, dur, initial, crafts, ctrl, cp, sp);
         }
 
         public static bool HasSolution(CraftState craft, out MacroSolverSettings.Macro? raphaelSolutionConfig)
         {
-            foreach (var solution in P.Config.RaphaelSolverCacheV3.OrderByDescending(x => KeyParts(x.Key).Control))
-            {
-                if (solution.Value.Steps.Count == 0) continue;
-
-                var solKey = KeyParts(solution.Key);
-
-                if (solKey.Level == craft.CraftLevel &&
-                    solKey.Prog == craft.CraftProgress &&
-                    solKey.Qual == craft.CraftQualityMax &&
-                    solKey.Crafts == craft.StatCraftsmanship &&
-                    solKey.Control <= craft.StatControl &&
-                    solKey.Initial == craft.InitialQuality &&
-                    solKey.CP <= craft.StatCP)
-                {
-                    raphaelSolutionConfig = solution.Value;
-                    return true;
-                }
-            }
+            var thisKey = GetKey(craft);
             raphaelSolutionConfig = null;
-            return false;
+            var sol = P.Config.RaphaelSolverCacheV4.FirstOrNull(x => x.Key == thisKey);
+            if (sol != null)
+            {
+                raphaelSolutionConfig = sol.Value.Value;
+                return true;
+            }
+            else
+                return false;
+
+            //foreach (var solution in P.Config.RaphaelSolverCacheV4.OrderByDescending(x => KeyParts(x.Key).Control))
+            //{
+            //    if (solution.Value.Steps.Count == 0) continue;
+
+            //    var solKey = KeyParts(solution.Key);
+
+            //    if (solKey.Level == craft.CraftLevel &&
+            //        solKey.Prog == craft.CraftProgress &&
+            //        solKey.Qual == craft.CraftQualityMax &&
+            //        solKey.Crafts == craft.StatCraftsmanship &&
+            //        solKey.Control <= craft.StatControl &&
+            //        solKey.Initial == craft.InitialQuality &&
+            //        solKey.CP <= craft.StatCP &&
+            //        solKey.SP == craft.Specialist)
+            //    {
+            //        raphaelSolutionConfig = solution.Value;
+            //        return true;
+            //    }
+            //}
+            //return false;
         }
 
         public static bool InProgress(CraftState craft) => Tasks.TryGetValue(GetKey(craft), out var _);
@@ -280,12 +331,11 @@ namespace Artisan.CraftingLogic.Solvers
 
         internal static bool CLIExists()
         {
-            return File.Exists(Path.Join(Path.GetDirectoryName(Svc.PluginInterface.AssemblyLocation.FullName), "raphael-cli.bin"));
+            return File.Exists(Path.Join(Path.GetDirectoryName(Svc.PluginInterface.AssemblyLocation.FullName), "raphael-cli.exe"));
         }
 
-        public static bool DrawRaphaelDropdown(CraftState craft, bool liveStats = true)
+        public static void DrawRaphaelDropdown(CraftState craft, bool liveStats = true)
         {
-            bool changed = false;
             var config = P.Config.RecipeConfigs.GetValueOrDefault(craft.RecipeId) ?? new();
             if (CLIExists())
             {
@@ -301,17 +351,11 @@ namespace Artisan.CraftingLogic.Solvers
                     TempConfigs[key].QuickInno = P.Config.RaphaelSolverConfig.ShowSpecialistSettings && craft.Specialist;
                 }
 
+                var opt = CraftingProcessor.GetAvailableSolversForRecipe(craft, true).FirstOrNull(x => x.Name == $"Raphael Recipe Solver");
+                var solverIsRaph = config.CurrentSolverType == opt?.Def.GetType().FullName!;
                 if (hasSolution)
                 {
-                    var opt = CraftingProcessor.GetAvailableSolversForRecipe(craft, true).FirstOrNull(x => x.Name == $"Raphael Recipe Solver");
-                    var solverIsRaph = config.SolverType == opt?.Def.GetType().FullName!;
                     var curStats = CharacterStats.GetCurrentStats();
-                    //Svc.Log.Debug($"{curStats.Craftsmanship}/{craft.StatCraftsmanship} - {curStats.Control}/{craft.StatControl} - {curStats.CP}/{craft.StatCP}");
-                    if (liveStats && craft.StatCraftsmanship != curStats.Craftsmanship && solverIsRaph)
-                    {
-                        var craftsmanshipError = curStats.Craftsmanship - craft.StatCraftsmanship > 0 ? $"(Excess of {curStats.Craftsmanship - craft.StatCraftsmanship}) " : "";
-                        ImGuiEx.Text(ImGuiColors.DalamudRed, $"Your current Craftsmanship {craftsmanshipError}does not match the generated result.\nThis solver won't be used until they match due to possible early finishes.\n(You may just need to have the correct buffs applied)");
-                    }
 
                     if (!solverIsRaph)
                     {
@@ -322,7 +366,6 @@ namespace Artisan.CraftingLogic.Solvers
                             {
                                 config.SolverType = opt?.Def.GetType().FullName!;
                                 config.SolverFlavour = (int)(opt?.Flavour);
-                                changed = true;
                             }
                         }
                         else
@@ -330,33 +373,67 @@ namespace Artisan.CraftingLogic.Solvers
                             ImGuiEx.TextCentered($"Raphael Solution Has Been Generated.");
                         }
                     }
+                    else
+                    {
+                        ImGuiEx.TextCentered($"Solution Key: {key}");
+                        var playerIsJob = Player.ClassJob.RowId == craft.Recipe.CraftType.RowId + 8;
+                        var parts = KeyParts(key);
+                        if (!playerIsJob)
+                            ImGuiEx.TextCentered(ImGuiColors.DalamudOrange, $"Not currently job.");
+                        else
+                        {
+                            if (curStats.Craftsmanship == craft.StatCraftsmanship)
+                                ImGuiEx.TextCentered(ImGuiColors.HealerGreen, $"Craftsmanship meets solution requirement: {parts.Crafts}.");
+                            else
+                            {
+                                ImGuiEx.TextCentered(ImGuiColors.DPSRed, $"There is a craftsmanship difference between the solution ({craft.StatCraftsmanship}) and current ({curStats.Craftsmanship}).\nRaphael won't be used until this is resolved.");
+                                var foodIsCrafts = ConsumableChecker.GetItemConsumableProperties(LuminaSheets.ItemSheet[config.RequiredFood], false)?.Params.Any(x => x.BaseParam.RowId is 70);
+                                if (foodIsCrafts == true)
+                                    ImGuiEx.TextCentered(ImGuiColors.DalamudOrange, $"(Set food is craftsmanship food, this issue will likely be resolved once the buff is applied)");
+
+                                var potIsCrafts = ConsumableChecker.GetItemConsumableProperties(LuminaSheets.ItemSheet[config.RequiredPotion], false)?.Params.Any(x => x.BaseParam.RowId is 70);
+                                if (potIsCrafts == true)
+                                    ImGuiEx.TextCentered(ImGuiColors.DalamudOrange, $"(Set potion is craftsmanship potion, this issue will likely be resolved once the buff is applied)");
+
+                                if ((foodIsCrafts == null || foodIsCrafts == false) && (potIsCrafts == null || potIsCrafts == false))
+                                    ImGuiEx.TextCentered(ImGuiColors.DalamudOrange, $"(You currently have a Well Fed/Medicated buff granting you craftsmanship\n that is not set as your food/potion, removing the buff(s) may resolve this)");
+
+                                var diffPos = Math.Abs(craft.StatCraftsmanship - curStats.Craftsmanship);
+                                var diffAct = (craft.StatCraftsmanship - curStats.Craftsmanship);
+                                if (diffPos % 5 == 0)
+                                    if (diffAct > 0)
+                                        ImGuiEx.TextCentered(ImGuiColors.DalamudOrange, $"(This solution may have been generated with a Free Company Craftsmanship buff which you no longer have)");
+                                    else
+                                        ImGuiEx.TextCentered(ImGuiColors.DalamudOrange, $"(You may have a Free Company Craftsmanship buff that was not active when this solution was generated)");
+                            }
+                        }
+
+                    }
                 }
                 else
                 {
-                    if (liveStats && P.Config.RaphaelSolverConfig.AutoGenerate && CraftingProcessor.GetAvailableSolversForRecipe(craft, true).Any())
+                    ImGuiEx.TextCentered(ImGuiColors.DalamudRed, "No Raphael Solution Generated.");
+                    if (P.Config.RaphaelSolverConfig.AutoGenerate && CraftingProcessor.GetAvailableSolversForRecipe(craft, true).Any() && (!craft.CraftExpert || (craft.CraftExpert && P.Config.RaphaelSolverConfig.GenerateOnExperts)))
                     {
-                        if (!craft.CraftExpert || (craft.CraftExpert && P.Config.RaphaelSolverConfig.GenerateOnExperts))
-                            Build(craft, TempConfigs[key]);
+                        Build(craft, TempConfigs[key]);
                     }
                 }
 
                 ImGui.Separator();
+
                 var inProgress = InProgress(craft);
-                var raphChanges = false;
 
                 if (inProgress)
                     ImGui.BeginDisabled();
 
                 if (P.Config.RaphaelSolverConfig.AllowEnsureReliability)
-                    raphChanges |= ImGui.Checkbox($"Ensure reliability##{key}Reliability", ref TempConfigs[key].EnsureReliability);
+                    ImGui.Checkbox($"Ensure reliability##{key}Reliability", ref TempConfigs[key].EnsureReliability);
                 if (P.Config.RaphaelSolverConfig.AllowBackloadProgress)
-                    raphChanges |= ImGui.Checkbox($"Backload progress##{key}Progress", ref TempConfigs[key].BackloadProgress);
+                    ImGui.Checkbox($"Backload progress##{key}Progress", ref TempConfigs[key].BackloadProgress);
                 if (P.Config.RaphaelSolverConfig.ShowSpecialistSettings && craft.Specialist)
-                    raphChanges |= ImGui.Checkbox($"Allow heart and soul usage##{key}HS", ref TempConfigs[key].HeartAndSoul);
+                    ImGui.Checkbox($"Allow heart and soul usage##{key}HS", ref TempConfigs[key].HeartAndSoul);
                 if (P.Config.RaphaelSolverConfig.ShowSpecialistSettings && craft.Specialist)
-                    raphChanges |= ImGui.Checkbox($"Allow quick innovation usage##{key}QI", ref TempConfigs[key].QuickInno);
-
-                changed |= raphChanges;
+                    ImGui.Checkbox($"Allow quick innovation usage##{key}QI", ref TempConfigs[key].QuickInno);
 
                 if (inProgress)
                     ImGui.EndDisabled();
@@ -394,15 +471,13 @@ namespace Artisan.CraftingLogic.Solvers
                     ImGuiEx.TextCentered("Generating...");
                 }
             }
-
-            return changed;
         }
     }
 
     public class RaphaelSolverSettings
     {
         public bool AllowEnsureReliability = false;
-        public bool AllowBackloadProgress = false;
+        public bool AllowBackloadProgress = true;
         public bool ShowSpecialistSettings = false;
         public bool ExactCraftsmanship = false;
         public bool AutoGenerate = false;
@@ -416,52 +491,57 @@ namespace Artisan.CraftingLogic.Solvers
         public bool Draw()
         {
             bool changed = false;
-
-            ImGui.Indent();
-            ImGui.TextWrapped($"Raphael settings can change the performance and system memory consumption. If you have low amounts of RAM try not to change settings, recommended minimum amount of RAM free is 2GB");
-
-            if (ImGui.SliderInt("Maximum Threads", ref MaximumThreads, 0, Environment.ProcessorCount))
+            try
             {
-                P.Config.Save();
-            }
-            ImGuiEx.TextWrapped("By default uses all it can, but on lower end machines you might need to use less cpu at the cost of speed. (0 = everything)");
 
-            changed |= ImGui.Checkbox("Ensure 100% reliability in macro generation", ref AllowEnsureReliability);
-            ImGui.PushTextWrapPos(0);
-            ImGui.TextColored(new System.Numerics.Vector4(255, 0, 0, 1), "Ensuring reliability may not always work and is very CPU and RAM intensive, suggested RAM at least 16GB+ spare. NO SUPPORT SHALL BE GIVEN IF YOU HAVE THIS ON");
-            ImGui.PopTextWrapPos();
-            changed |= ImGui.Checkbox("Allow backloading of progress in macro generation", ref AllowBackloadProgress);
-            changed |= ImGui.Checkbox("Show specialist options when available", ref ShowSpecialistSettings);
-            changed |= ImGui.Checkbox($"Automatically generate a solution if a valid one hasn't been created.", ref AutoGenerate);
-
-            if (AutoGenerate)
-            {
                 ImGui.Indent();
-                changed |= ImGui.Checkbox($"Generate on Expert Recipes", ref GenerateOnExperts);
+                ImGui.TextWrapped($"Raphael settings can change the performance and system memory consumption. If you have low amounts of RAM try not to change settings, recommended minimum amount of RAM free is 2GB");
+
+                if (ImGui.SliderInt("Maximum Threads", ref MaximumThreads, 0, Environment.ProcessorCount))
+                {
+                    P.Config.Save();
+                }
+                ImGuiEx.TextWrapped("By default uses all it can, but on lower end machines you might need to use less cpu at the cost of speed. (0 = everything)");
+
+                changed |= ImGui.Checkbox("Ensure 100% reliability in macro generation", ref AllowEnsureReliability);
+                ImGui.PushTextWrapPos(0);
+                ImGui.TextColored(new System.Numerics.Vector4(255, 0, 0, 1), "Ensuring reliability may not always work and is very CPU and RAM intensive, suggested RAM at least 16GB+ spare. NO SUPPORT SHALL BE GIVEN IF YOU HAVE THIS ON");
+                ImGui.PopTextWrapPos();
+                changed |= ImGui.Checkbox("Allow backloading of progress in macro generation", ref AllowBackloadProgress);
+                changed |= ImGui.Checkbox("Show specialist options when available", ref ShowSpecialistSettings);
+                changed |= ImGui.Checkbox($"Automatically generate a solution if a valid one hasn't been created.", ref AutoGenerate);
+
+                if (AutoGenerate)
+                {
+                    ImGui.Indent();
+                    changed |= ImGui.Checkbox($"Generate on Expert Recipes", ref GenerateOnExperts);
+                    ImGui.Unindent();
+                }
+
+                changed |= ImGui.Checkbox($"Automatically switch to the Raphael Solver once a solution has been created.", ref AutoSwitch);
+
+                if (AutoSwitch)
+                {
+                    ImGui.Indent();
+                    changed |= ImGui.Checkbox($"Apply to all valid crafts", ref AutoSwitchOnAll);
+                    changed |= ImGui.Checkbox("Apply over crafts that already have a macro assigned to them", ref AutoSwitchOverManual);
+                    ImGui.Unindent();
+                }
+
+                changed |= ImGui.SliderInt("Timeout solution generation", ref TimeOutMins, 1, 15);
+
+                ImGuiComponents.HelpMarker($"If a solution takes longer than this many minutes to generate, it will cancel the generation task.");
+
+                if (ImGui.Button($"Clear raphael macro cache (Currently {P.Config.RaphaelSolverCacheV4.Count} stored)"))
+                {
+                    P.Config.RaphaelSolverCacheV4.Clear();
+                    changed |= true;
+                }
+
                 ImGui.Unindent();
+                return changed;
             }
-
-            changed |= ImGui.Checkbox($"Automatically switch to the Raphael Solver once a solution has been created.", ref AutoSwitch);
-
-            if (AutoSwitch)
-            {
-                ImGui.Indent();
-                changed |= ImGui.Checkbox($"Apply to all valid crafts", ref AutoSwitchOnAll);
-                changed |= ImGui.Checkbox("Apply over crafts that already have a macro assigned to them", ref AutoSwitchOverManual);
-                ImGui.Unindent();
-            }
-
-            changed |= ImGui.SliderInt("Timeout solution generation", ref TimeOutMins, 1, 15);
-
-            ImGuiComponents.HelpMarker($"If a solution takes longer than this many minutes to generate, it will cancel the generation task.");
-
-            if (ImGui.Button($"Clear raphael macro cache (Currently {P.Config.RaphaelSolverCacheV3.Count} stored)"))
-            {
-                P.Config.RaphaelSolverCacheV3.Clear();
-                changed |= true;
-            }
-
-            ImGui.Unindent();
+            catch { }
             return changed;
         }
     }

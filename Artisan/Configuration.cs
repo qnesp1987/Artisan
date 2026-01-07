@@ -112,6 +112,7 @@ namespace Artisan
         public bool DefaultListRepair = false;
         public int DefaultListRepairPercent = 50;
         public bool DefaultListQuickSynth = false;
+        public bool DefaultAdjustQuantities = true;
         public bool ResetTimesToAdd = false;
         public bool SkipMacroStepIfUnable = false;
         public bool DisableAllaganTools = false;
@@ -165,8 +166,8 @@ namespace Artisan
         public bool UsingDiscordHooks;
         public string? DiscordWebhookUrl;
         public RaphaelSolverSettings RaphaelSolverConfig = new();
-        public ConcurrentDictionary<string, MacroSolverSettings.Macro> RaphaelSolverCacheV2 = [];
         public ConcurrentDictionary<string, MacroSolverSettings.Macro> RaphaelSolverCacheV3 = [];
+        public ConcurrentDictionary<string, MacroSolverSettings.Macro> RaphaelSolverCacheV4 = [];
 
         public void Save()
         {
